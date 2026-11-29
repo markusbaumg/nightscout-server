@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Set up a fresh Ubuntu 24.04 server as the Nightscout host, from this repository.
+# Usage: bin/provision <host-or-address> [ssh-key]
+# Before: the server exists (arm64 or amd64, security group 22/80/443), the DNS
+# record NS_NAME points at it, and ./.env holds NS_NAME, API_SECRET,
+# MONGODB_URI and AUTH_DEFAULT_ROLES (copy .env.example; never committed).
+# NOT yet run against a real fresh server.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+host="${1:?usage: bin/provision <host-or-address> [ssh-key]}"
+[ -f .env ] || { echo ".env is missing (see .env.example)" >&2; exit 1; }
+# Read single keys; never source .env (a MongoDB URI contains & and ?).
+env_get() { sed -n "s/^$1=//p" .env | tail -n 1; }
+key="${2:-$(env_get NS_KEY)}"; key="${key:-$HOME/.ssh/ns.pem}"; key="${key/#\~/$HOME}"
+user="$(env_get NS_SSH_USER)"; user="${user:-ubuntu}"
+name="$(env_get NS_NAME)"
+[ -n "$name" ] || { echo "set NS_NAME in .env (see .env.example)" >&2; exit 1; }
+grep -q '^API_SECRET=..' .env && grep -q '^MONGODB_URI=..' .env || { echo ".env is incomplete" >&2; exit 1; }
+s() { ssh -i "$key" -o IdentitiesOnly=yes "$user@$host" "$@"; }
+c() { scp -q -i "$key" -o IdentitiesOnly=yes "$1" "$user@$host:$2"; }
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+
+s 'sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq docker.io docker-compose-v2 nginx unattended-upgrades && sudo snap install --classic certbot'
+# Compose file with placeholders plus the server part of .env next to it (mode 600).
+grep -v '^#' docker-compose.yml > "$tmp/compose" && c "$tmp/compose" docker-compose.yml
+(umask 077; grep -E '^(API_SECRET|MONGODB_URI|AUTH_DEFAULT_ROLES)=' .env > "$tmp/env")
+c "$tmp/env" .env && s 'chmod 600 .env && sudo docker compose up -d'
+# nginx: http first so certbot can answer, then the real site.
+sed "s/\${NS_NAME}/$name/g" nginx/nightscout.conf.template > "$tmp/site"
+c "$tmp/site" /tmp/ns-site
+s "sudo sed -i 's/ssl_protocols TLSv1 TLSv1.1 TLSv1.2 TLSv1.3;/ssl_protocols TLSv1.2 TLSv1.3;/' /etc/nginx/nginx.conf
+   sudo certbot certonly --nginx -d $name --non-interactive --agree-tos --register-unsafely-without-email --deploy-hook 'systemctl reload nginx'
+   sudo mv /tmp/ns-site /etc/nginx/sites-available/$name && sudo ln -sf /etc/nginx/sites-available/$name /etc/nginx/sites-enabled/$name
+   sudo nginx -t && sudo systemctl reload nginx"
+# Automatic updates including the ordinary ones, and the nightly restart.
+c cron/root.crontab /tmp/ns-cron
+s 'sudo sed -i "s#^//\(\s*\"\${distro_id}:\${distro_codename}-updates\";\)#\1#" /etc/apt/apt.conf.d/50unattended-upgrades
+   sudo crontab /tmp/ns-cron && rm /tmp/ns-cron'
+sleep 20
+s "curl -s -o /dev/null -w 'local Nightscout: %{http_code}\n' http://127.0.0.1:1337/api/v1/status.json; sudo certbot renew --dry-run 2>&1 | tail -2"
+echo "Now allow the server's address in MongoDB Atlas (Network Access) and open https://$name"

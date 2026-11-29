@@ -1,0 +1,9 @@
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.new
+*.bak
+*.orig
+.envrc

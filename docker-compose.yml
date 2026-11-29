@@ -1,0 +1,23 @@
+# The Nightscout service. Secrets and settings come from .env next to this file
+# (see .env.example); secret values are never in this repository.
+# Refresh from the server with bin/pull.
+version: '3'
+services:
+  nightscout:
+    image: nightscout/cgm-remote-monitor:latest
+    container_name: nightscout
+    restart: always
+    environment:
+      - API_SECRET=${API_SECRET}
+      - INSECURE_USE_HTTP=true
+      - NODE_ENV=production
+      - ENABLE=careportal basal dbsize rawbg iob maker bridge cob bwp cage iage sage boluscalc pushover treatmentnotify mmconnect loop pump profile food openaps bage alexa override cors
+      - MONGODB_URI=${MONGODB_URI}
+      - AUTH_DEFAULT_ROLES=${AUTH_DEFAULT_ROLES:-denied}
+      - DISPLAY_UNITS=mmol/L
+      - SHOW_RAWBG=always
+      - DISPLAY=unsmoothed
+      - TZ=Europe/Zurich
+    ports:
+      - "127.0.0.1:1337:1337"
+
