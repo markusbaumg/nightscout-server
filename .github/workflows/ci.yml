@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # gitleaks scans the whole history
+
+      - name: Shellcheck the scripts
+        run: shellcheck -S warning bin/provision bin/pull .githooks/pre-commit
+
+      - name: Validate docker-compose.yml with .env.example
+        run: |
+          cp .env.example .env
+          docker compose config --quiet
+
+      - name: bin/redact.sed turns secret values into placeholders
+        run: |
+          cat > "$RUNNER_TEMP/in.yml" <<'EOF'
+              environment:
+                - API_SECRET=not-a-real-secret
+                - "MONGODB_URI=mongodb+srv://example/db"
+                - AUTH_DEFAULT_ROLES=readable
+                - CUSTOM_TITLE=Example Site
+                - custom_title=Example Site
+                PUSHOVER_USER_KEY: not-a-real-key
+                - DISPLAY_UNITS=mmol/L
+          EOF
+          cat > "$RUNNER_TEMP/want.yml" <<'EOF'
+              environment:
+                - API_SECRET=${API_SECRET}
+                - "MONGODB_URI=${MONGODB_URI}"
+                - AUTH_DEFAULT_ROLES=${AUTH_DEFAULT_ROLES:-denied}
+                - CUSTOM_TITLE=${CUSTOM_TITLE}
+                - custom_title=${custom_title}
+                PUSHOVER_USER_KEY: ${PUSHOVER_USER_KEY}
+                - DISPLAY_UNITS=mmol/L
+          EOF
+          sed -E -f bin/redact.sed "$RUNNER_TEMP/in.yml" | diff "$RUNNER_TEMP/want.yml" -
+          # The committed compose file must already be in redacted form.
+          grep -v '^[[:space:]]*#' docker-compose.yml > "$RUNNER_TEMP/compose.yml"
+          sed -E -f bin/redact.sed "$RUNNER_TEMP/compose.yml" | diff "$RUNNER_TEMP/compose.yml" -
+
+      - name: gitleaks (whole history)
+        run: docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.30.1 git /repo --redact --no-banner
